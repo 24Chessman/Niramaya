@@ -1,31 +1,21 @@
-from flask import Blueprint, request, jsonify
-from flask_cors import CORS
+from flask import Blueprint, jsonify, g
+import logging
 import psycopg2
 
 # Create a Blueprint for chat-related routes
 chat_bp = Blueprint('chat', __name__)
-CORS(chat_bp)
 
-# Database configuration
-db_config = {
-    "dbname": "projectH",
-    "user": "postgres",
-    "password": "postgres",
-    "host": "localhost",
-    "port": "5432",
-}
-
-def connect_db():
-    return psycopg2.connect(**db_config)
+from security import connect_db, json_body, require_auth
 
 @chat_bp.route('/savechat', methods=['POST'])
+@require_auth
 def save_chat():
     conn = None
     cursor = None
     try:
         # Get data from the request body
-        data = request.json
-        account_id = data.get('account_id')
+        data = json_body()
+        account_id = g.account_id
         member_id = data.get('member_id')
         user_input = data.get('user_input')
         bot_response = data.get('bot_response')
@@ -35,7 +25,6 @@ def save_chat():
             return jsonify({"success": False, "message": "Missing required fields"}), 400
 
         # Convert IDs to integers
-        account_id = int(account_id)
         member_id = int(member_id)
 
         # Establish database connection
@@ -45,11 +34,15 @@ def save_chat():
         # Insert chat history into the database
         cursor.execute("""
             INSERT INTO chat_history_tbl (account_id, member_id, user_input, bot_response, model)
-            VALUES (%s, %s, %s, %s, %s)
+            SELECT account_id, member_id, %s, %s, %s FROM member_tbl
+            WHERE member_id = %s AND account_id = %s
             RETURNING history_id
-        """, (account_id, member_id, user_input, bot_response,model))
-        
-        history_id = cursor.fetchone()[0]
+        """, (user_input, bot_response, model, member_id, account_id))
+
+        row = cursor.fetchone()
+        if not row:
+            return jsonify({"success": False, "message": "Member not found"}), 404
+        history_id = row[0]
         conn.commit()
 
         # Close cursor and connection
@@ -62,12 +55,14 @@ def save_chat():
             "history_id": history_id
         }), 200
 
-    except psycopg2.Error as e:
-        return jsonify({"success": False, "message": f"Database error: {str(e)}"}), 500
+    except psycopg2.Error:
+        logging.exception("request failed")
+        return jsonify({"success": False, "message": "Server error"}), 500
     except ValueError as e:
         return jsonify({"success": False, "message": "Invalid ID format"}), 400
-    except Exception as e:
-        return jsonify({"success": False, "message": f"Server error: {str(e)}"}), 500
+    except Exception:
+        logging.exception("request failed")
+        return jsonify({"success": False, "message": "Server error"}), 500
     finally:
         if cursor:
             cursor.close()
@@ -76,17 +71,17 @@ def save_chat():
 
 
 @chat_bp.route('/getchat', methods=['POST'])
+@require_auth
 def get_chat():
     conn = None
     cursor = None
     try:
-        data = request.json
-        account_id = data.get('account_id')
+        data = json_body()
+        account_id = g.account_id
         member_id = data.get('member_id')
         if not account_id or not member_id:
             return jsonify({"success": False, "message": "Account ID and Member ID are required"}), 400
 
-        account_id = int(account_id)
         member_id = int(member_id)
         conn = connect_db()
         cursor = conn.cursor()
@@ -107,10 +102,12 @@ def get_chat():
             "history": history_list
         }), 200
 
-    except psycopg2.Error as e:
-        return jsonify({"success": False, "message": f"Database error: {str(e)}"}), 500
-    except Exception as e:
-        return jsonify({"success": False, "message": f"Server error: {str(e)}"}), 500
+    except psycopg2.Error:
+        logging.exception("request failed")
+        return jsonify({"success": False, "message": "Server error"}), 500
+    except Exception:
+        logging.exception("request failed")
+        return jsonify({"success": False, "message": "Server error"}), 500
     finally:
         if cursor:
             cursor.close()
@@ -119,18 +116,18 @@ def get_chat():
 
 
 @chat_bp.route('/deletechat', methods=['POST'])
+@require_auth
 def delete_chat():
     conn = None
     cursor = None
     try:
-        data = request.json
-        account_id = data.get('account_id')
+        data = json_body()
+        account_id = g.account_id
         member_id = data.get('member_id')
         history_id = data.get('history_id')
         if not account_id or not member_id or not history_id:
             return jsonify({"success": False, "message": "Account ID, Member ID, and History ID are required"}), 400
 
-        account_id = int(account_id)
         member_id = int(member_id)
         history_id = int(history_id)
         conn = connect_db()
@@ -152,10 +149,12 @@ def delete_chat():
             "message": "Chat history deleted successfully"
         }), 200
 
-    except psycopg2.Error as e:
-        return jsonify({"success": False, "message": f"Database error: {str(e)}"}), 500
-    except Exception as e:
-        return jsonify({"success": False, "message": f"Server error: {str(e)}"}), 500
+    except psycopg2.Error:
+        logging.exception("request failed")
+        return jsonify({"success": False, "message": "Server error"}), 500
+    except Exception:
+        logging.exception("request failed")
+        return jsonify({"success": False, "message": "Server error"}), 500
     finally:
         if cursor:
             cursor.close()

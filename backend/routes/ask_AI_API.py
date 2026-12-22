@@ -1,14 +1,17 @@
 from flask import Blueprint, jsonify, request
-from flask_cors import CORS
 from transformers import pipeline, BioGptTokenizer, BioGptForCausalLM
 import google.generativeai as genai
 import joblib
+import logging
 import os
 import pandas as pd
 
+from security import json_body, rate_limit
+
+MAX_INPUT_CHARS = 2000
+
 # Create a Blueprint for disease predictor routes
 AI_bp = Blueprint('health_AI', __name__)
-CORS(AI_bp)
 
 # Load BioGPT Model and Tokenizer
 model_name = "microsoft/biogpt"
@@ -31,8 +34,9 @@ def generate_medical_response(prompt, max_length=1000):
     return full_response
 
 # Configure Gemini API
-GEMINI_API_KEY = "****************"  # Replace with your actual API key
-genai.configure(api_key=GEMINI_API_KEY)
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+if GEMINI_API_KEY:
+    genai.configure(api_key=GEMINI_API_KEY)
 
 def generate_gemini_response(prompt):
     """Generates a response using the Gemini API."""
@@ -40,38 +44,43 @@ def generate_gemini_response(prompt):
         model = genai.GenerativeModel('gemini-1.5-pro')  # Use the appropriate Gemini model
         response = model.generate_content(prompt)
         return response.text  # Returns the generated text
-    except Exception as e:
-        return str(e)
+    except Exception:
+        logging.exception("Gemini request failed")
+        return "Gemini is unavailable right now. Please try again later."
 
 @AI_bp.route("/askbiogpt", methods=["POST"])
+@rate_limit(5, 60)
 def ask_biogpt():
     """Handles user medical questions and generates answers using BioGPT."""
-    data = request.get_json()
-    question = data.get("question", "").strip()
+    question = json_body().get("question")
+    question = question.strip() if isinstance(question, str) else ""
 
-    if not question:
-        return jsonify({"error": "The 'question' field is required."}), 400
+    if not question or len(question) > MAX_INPUT_CHARS:
+        return jsonify({"error": "The 'question' field is required (max 2000 characters)."}), 400
 
     try:
         answer = generate_medical_response(question)
         return jsonify({"question": question, "answer": answer})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    except Exception:
+        logging.exception("model request failed")
+        return jsonify({"error": "Server error"}), 500
 
 @AI_bp.route("/askgemini", methods=["POST"])
+@rate_limit(20, 60)
 def ask_gemini():
     """Handles user medical questions and generates answers using Gemini API."""
-    data = request.get_json()
-    question = data.get("question", "").strip()
+    question = json_body().get("question")
+    question = question.strip() if isinstance(question, str) else ""
 
-    if not question:
-        return jsonify({"error": "The 'question' field is required."}), 400
+    if not question or len(question) > MAX_INPUT_CHARS:
+        return jsonify({"error": "The 'question' field is required (max 2000 characters)."}), 400
 
     try:
         answer = generate_gemini_response(question)
         return jsonify({"question": question, "answer": answer})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    except Exception:
+        logging.exception("model request failed")
+        return jsonify({"error": "Server error"}), 500
     
 # LR
 
@@ -111,12 +120,12 @@ def predict_disease_from_symptoms(symptoms_list):
 
 
 @AI_bp.route('/asklrv1', methods=['POST'])
+@rate_limit(30, 60)
 def askLRv1():
-    data = request.get_json()
-    symptom_text = data.get("symptoms", "")
+    symptom_text = json_body().get("symptoms", "")
 
-    if not symptom_text or not isinstance(symptom_text, str):
-        return jsonify({'error': 'Please provide symptoms as a string.'}), 400
+    if not isinstance(symptom_text, str) or not symptom_text or len(symptom_text) > MAX_INPUT_CHARS:
+        return jsonify({'error': 'Please provide symptoms as a string (max 2000 characters).'}), 400
 
     # Convert to list
     symptoms_list = symptom_text.strip().lower().split()
@@ -131,12 +140,12 @@ def askLRv1():
 
 # API route for lrv2
 @AI_bp.route('/asklrv2', methods=['POST'])
+@rate_limit(30, 60)
 def askLRv2():
-    data = request.get_json()
-    symptom_text = data.get("symptoms", "")
+    symptom_text = json_body().get("symptoms", "")
 
-    if not symptom_text or not isinstance(symptom_text, str):
-        return jsonify({'error': 'Please provide symptoms as a string.'}), 400
+    if not isinstance(symptom_text, str) or not symptom_text or len(symptom_text) > MAX_INPUT_CHARS:
+        return jsonify({'error': 'Please provide symptoms as a string (max 2000 characters).'}), 400
 
     # Convert to list
     symptoms_list = symptom_text.strip().lower().split()
@@ -149,7 +158,7 @@ def askLRv2():
     if not precaution_row.empty:
         row = precaution_row.iloc[0]
         precautions = [v for k, v in row.items() if k.startswith('precaution') and pd.notna(v)]
-        return jsonify({
+    return jsonify({
         'predicted_disease': predicted_disease,
         'description': description,
         'precautions': precautions

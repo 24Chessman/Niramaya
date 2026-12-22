@@ -1,32 +1,24 @@
-from flask import Blueprint, request, jsonify
-from flask_cors import CORS
+from flask import Blueprint, jsonify, g
+import logging
 import psycopg2
 
 # Create a Blueprint for add member routes
 member_bp = Blueprint('member', __name__)
-CORS(member_bp)
 
-db_config = {
-    "dbname": "projectH",
-    "user": "postgres",
-    "password": "postgres",
-    "host": "localhost",
-    "port": "5432",
-}
-
-def connect_db():
-    return psycopg2.connect(**db_config)
+from security import connect_db, json_body, require_auth
 
 @member_bp.route('/addmember', methods=['POST'])
+@require_auth
 def add_member():
+    conn = None
     try:
-        data = request.json
+        data = json_body()
         name = data.get('name')
         gender = data.get('gender')
         age = data.get('age')
         height = data.get('height')
         weight = data.get('weight')
-        account_id = data.get('accid')
+        account_id = g.account_id
 
         if not all([name, gender, age, height, weight, account_id]):
             return jsonify({"success": False, "message": "All fields are required"}), 400
@@ -46,20 +38,23 @@ def add_member():
             "message": "Member added successfully"
         }), 200
 
-    except Exception as e:
-        return jsonify({"success": False, "message": str(e)}), 500
+    except Exception:
+        logging.exception("request failed")
+        return jsonify({"success": False, "message": "Server error"}), 500
     finally:
-        cursor.close()
-        conn.close()
+        if conn:
+            conn.close()
 
 @member_bp.route('/getuser', methods=['POST'])
+@require_auth
 def get_user():
+    conn = None
     try:
-        data = request.json
+        data = json_body()
         member_id = data.get('member_id')
-        account_id = data.get('account_id')
+        account_id = g.account_id
         if not member_id or not account_id:
-            return jsonify({"success": False, "message": "Email and name are required"}), 400
+            return jsonify({"success": False, "message": "Member ID is required"}), 400
 
         conn = connect_db()
         cursor = conn.cursor()
@@ -75,56 +70,65 @@ def get_user():
             return jsonify({"success": True, "message": "Profile fetched successfully", "name": str(name), "gender": str(gender), "age": str(age), "height": str(height), "weight": str(weight)}), 200
         else:
             return jsonify({"success": False, "message": "User does not exist"}), 400
-    except Exception as e:
-        return jsonify({"success": False, "message": str(e)}), 500
+    except Exception:
+        logging.exception("request failed")
+        return jsonify({"success": False, "message": "Server error"}), 500
+    finally:
+        if conn:
+            conn.close()
     
 
 @member_bp.route('/updatemember', methods=['POST'])
+@require_auth
 def update_member():
+    conn = None
     try:
-        data = request.json
+        data = json_body()
         name = data.get('name')
         gender = data.get('gender')
         age = data.get('age')
         height = data.get('height')
         weight = data.get('weight')
-        account_id = data.get('account_id')
+        account_id = g.account_id
         member_id = data.get('member_id')
 
         if not all([name, gender, age, height, weight, account_id, member_id]):
             return jsonify({"success": False, "message": "All fields are required"}), 400
 
-        account_id = int(account_id)
         member_id = int(member_id)
 
         conn = connect_db()
         cursor = conn.cursor()
         cursor.execute("update member_tbl set name=%s,gender=%s,age=%s,height=%s,weight=%s where member_id=%s and account_id=%s",(name,gender,age,height,weight,member_id,account_id))
         conn.commit()
+        if cursor.rowcount == 0:
+            return jsonify({"success": False, "message": "Member not found"}), 404
 
         return jsonify({
             "success": True,
             "member_id": member_id,
-            "message": "Member added successfully"
+            "message": "Member updated successfully"
         }), 200
 
-    except Exception as e:
-        return jsonify({"success": False, "message": str(e)}), 500
+    except Exception:
+        logging.exception("request failed")
+        return jsonify({"success": False, "message": "Server error"}), 500
     finally:
-        cursor.close()
-        conn.close()
+        if conn:
+            conn.close()
 
 
 @member_bp.route('/removeuser', methods=['POST'])
+@require_auth
 def remove_user():
+    conn = None
     try:
-        data = request.json
-        account_id = data.get('account_id')
+        data = json_body()
+        account_id = g.account_id
         member_id = data.get('member_id')
         if not account_id or not member_id:
-            return jsonify({"success": False, "message": "Email and name are required"}), 400
+            return jsonify({"success": False, "message": "Member ID is required"}), 400
 
-        account_id = int(account_id)
         member_id = int(member_id)
 
         conn = connect_db()
@@ -135,24 +139,27 @@ def remove_user():
             return jsonify({"success": True, "message": "Member deleted successfully"}), 200
         else:
             return jsonify({"success": False, "message": "Member not found"}), 400
-    except Exception as e:
-        return jsonify({"success": False, "message": str(e)}), 500
+    except Exception:
+        logging.exception("request failed")
+        return jsonify({"success": False, "message": "Server error"}), 500
+    finally:
+        if conn:
+            conn.close()
     
 
 @member_bp.route('/getmembers', methods=['POST'])
+@require_auth
 def get_members():
     conn = None
     cursor = None
     try:
         # Get account_id from the request body
-        data = request.json
-        account_id = data.get('account_id')
+        data = json_body()
+        account_id = g.account_id
 
         if not account_id:
             return jsonify({"success": False, "message": "Account ID is required"}), 400
 
-        # Convert account_id to integer if it's a string (e.g., from JSON)
-        account_id = int(account_id)
 
         # Establish database connection
         conn = connect_db()
@@ -183,12 +190,14 @@ def get_members():
             "members": members_list
         }), 200
 
-    except psycopg2.Error as e:
-        return jsonify({"success": False, "message": f"Database error: {str(e)}"}), 500
+    except psycopg2.Error:
+        logging.exception("request failed")
+        return jsonify({"success": False, "message": "Server error"}), 500
     except ValueError as e:
         return jsonify({"success": False, "message": "Invalid account ID format"}), 400
-    except Exception as e:
-        return jsonify({"success": False, "message": f"Server error: {str(e)}"}), 500
+    except Exception:
+        logging.exception("request failed")
+        return jsonify({"success": False, "message": "Server error"}), 500
     finally:
         if cursor:
             cursor.close()

@@ -1,145 +1,138 @@
-from flask import Blueprint, request, jsonify
-from flask_cors import CORS
-import psycopg2
-import bcrypt
-import random
-import string
+import hashlib
+import hmac
+import logging
+import os
+import secrets
 import smtplib
+import threading
+import time
 from email.mime.text import MIMEText
-from datetime import datetime, timedelta
+
+import bcrypt
+from flask import Blueprint, jsonify
+
+from security import allow, connect_db, json_body, rate_limit
 
 # Create Blueprint for password reset routes
 password_reset_bp = Blueprint('password_reset', __name__)
-CORS(password_reset_bp)
 
-# Hardcoded Database configuration
-db_config = {
-    "dbname": "projectH",
-    "user": "postgres",
-    "password": "postgres",
-    "host": "localhost",
-    "port": "5432",
-}
+OTP_TTL = 600
+OTP_MAX_TRIES = 5
+# shortcut: in-memory, so codes are lost on restart and need a single process; move to a table if that changes.
+otp_store = {}  # email -> [otp_hash, expires_at, tries_left]
+otp_lock = threading.Lock()
 
-# Gmail SMTP Configuration
-GMAIL_USER = "**************"  
-GMAIL_PASS = "**************"     
 
-# Database connection helper
-def connect_db():
-    return psycopg2.connect(**db_config)
-
-# Generate 6-digit OTP
 def generate_otp():
-    return ''.join(random.choices(string.digits, k=6))
+    return f"{secrets.randbelow(1_000_000):06d}"
 
-# Send OTP email
+
+def _hash_otp(otp):
+    return hashlib.sha256(otp.encode()).hexdigest()
+
+
 def send_otp_email(email, otp):
+    user = os.environ.get("GMAIL_USER")
+    password = os.environ.get("GMAIL_PASS")
+    if not user or not password:
+        logging.error("GMAIL_USER / GMAIL_PASS are not set in backend/.env")
+        return False
     try:
-        msg = MIMEText(f'Your OTP for password reset is: {otp}\nIt is valid only one time.')
+        msg = MIMEText(f'Your OTP for password reset is: {otp}\nIt is valid for 10 minutes.')
         msg['Subject'] = 'Niramaya Password Reset OTP'
-        msg['From'] = GMAIL_USER
+        msg['From'] = user
         msg['To'] = email
 
-        with smtplib.SMTP_SSL('smtp.gmail.com', 465) as server:
-            server.set_debuglevel(1)  # Enable debug output
-            server.login(GMAIL_USER, GMAIL_PASS)
-            server.sendmail(GMAIL_USER, email, msg.as_string())
-        print(f"OTP email sent to {email}")
+        with smtplib.SMTP_SSL('smtp.gmail.com', 465, timeout=20) as server:
+            server.login(user, password)
+            server.sendmail(user, email, msg.as_string())
         return True
-    except smtplib.SMTPAuthenticationError as e:
-        print(f"SMTP Authentication Error: {e}")
+    except Exception:
+        logging.exception("could not send OTP email")
         return False
-    except smtplib.SMTPException as e:
-        print(f"SMTP Error: {e}")
-        return False
-    except Exception as e:
-        print(f"Unexpected Error sending email: {e}")
-        return False
+
+
+def _account_exists(email):
+    conn = connect_db()
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT 1 FROM account_tbl WHERE email = %s", (email,))
+            return cursor.fetchone() is not None
+    finally:
+        conn.close()
+
 
 # Forgot Password API
 @password_reset_bp.route('/forgotpassword', methods=['POST'])
+@rate_limit(5, 900)
 def forgot_password():
+    email = json_body().get('email')
+    if not isinstance(email, str) or not email:
+        return jsonify({"success": False, "message": "Email is required"}), 400
+
+    # Same answer whether or not the account exists
+    reply = jsonify({"success": True, "message": "If that email is registered, an OTP has been sent"})
     try:
-        data = request.json
-        email = data.get('email')
+        if _account_exists(email) and allow(("otp", email), 3, 900):
+            otp = generate_otp()
+            with otp_lock:
+                otp_store[email] = [_hash_otp(otp), time.monotonic() + OTP_TTL, OTP_MAX_TRIES]
+            # In the background, so response time does not reveal which emails exist
+            threading.Thread(target=send_otp_email, args=(email, otp), daemon=True).start()
+    except Exception:
+        logging.exception("forgot password failed")
+    return reply
 
-        if not email:
-            return jsonify({"success": False, "message": "Email is required"}), 400
 
-        conn = connect_db()
-        cursor = conn.cursor()
-        
-        # Check if email exists
-        cursor.execute("SELECT account_id, email FROM account_tbl WHERE email = %s", (email,))
-        user = cursor.fetchone()
-        
-        if not user:
-            return jsonify({"success": False, "message": "Email not found"}), 404
+def consume_otp(email, otp):
+    """True once for the right, unexpired code; each wrong guess uses up a try."""
+    with otp_lock:
+        entry = otp_store.get(email)
+        if not entry:
+            return False
+        otp_hash, expires_at, tries_left = entry
+        if time.monotonic() > expires_at or tries_left <= 0:
+            del otp_store[email]
+            return False
+        if not hmac.compare_digest(otp_hash, _hash_otp(otp)):
+            entry[2] -= 1
+            return False
+        del otp_store[email]
+        return True
 
-        # Generate OTP
-        otp = generate_otp()
-
-        # Send OTP via email
-        if send_otp_email(email, otp):
-            return jsonify({
-                "success": True,
-                "message": "OTP sent to your email",
-                "otp": otp,
-                "account_id": user[0]
-            }), 200
-        else:
-            return jsonify({"success": False, "message": "Failed to send OTP"}), 500
-
-    except Exception as e:
-        return jsonify({"success": False, "message": str(e)}), 500
-    finally:
-        if cursor:
-            cursor.close()
-        if conn:
-            conn.close()
 
 # Reset Password API
 @password_reset_bp.route('/resetpassword', methods=['POST'])
+@rate_limit(10, 900)
 def reset_password():
+    conn = None
     try:
-        data = request.json
-        account_id = data.get('account_id')
+        data = json_body()
+        email = data.get('email')
+        otp = data.get('otp')
         new_password = data.get('new_password')
 
-        if not account_id or not new_password:
-            return jsonify({"success": False, "message": "Account ID and new password are required"}), 400
+        if not all(isinstance(v, str) and v for v in (email, otp, new_password)):
+            return jsonify({"success": False, "message": "Email, OTP and new password are required"}), 400
+
+        hashed_password = bcrypt.hashpw(new_password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+
+        if not consume_otp(email, otp):
+            return jsonify({"success": False, "message": "Invalid or expired OTP"}), 400
 
         conn = connect_db()
         cursor = conn.cursor()
-        
-        # Verify account exists
-        cursor.execute("SELECT account_id FROM account_tbl WHERE account_id = %s", (account_id,))
-        user = cursor.fetchone()
-        
-        if not user:
-            return jsonify({"success": False, "message": "Account not found"}), 404
-
-        # Hash new password
-        hashed_password = bcrypt.hashpw(new_password.encode('utf-8'), bcrypt.gensalt())
-        
-        # Update password
         cursor.execute(
-            "UPDATE account_tbl SET password_hash = %s WHERE account_id = %s",
-            (hashed_password.decode('utf-8'), account_id)
+            "UPDATE account_tbl SET password_hash = %s WHERE email = %s",
+            (hashed_password, email)
         )
         conn.commit()
 
-        return jsonify({
-            "success": True,
-            "message": "Password reset successfully",
-            "account_id": account_id
-        }), 200
+        return jsonify({"success": True, "message": "Password reset successfully"}), 200
 
-    except Exception as e:
-        return jsonify({"success": False, "message": str(e)}), 500
+    except Exception:
+        logging.exception("password reset failed")
+        return jsonify({"success": False, "message": "Server error"}), 500
     finally:
-        if cursor:
-            cursor.close()
         if conn:
             conn.close()

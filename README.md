@@ -44,7 +44,13 @@ python -m venv venv
 source venv/bin/activate  # On Windows: venv\Scripts\activate
 
 # 3. Install dependencies
-pip install -r requirements.txt
+pip install -r backend/requirements.txt
 
-# 4. Run the app
-python app.py
+# 4. Configure secrets: copy backend/.env.example to backend/.env and fill it in
+
+# 5. Run the app, then open http://127.0.0.1:5000
+python backend/app.py
+
+# Security checks
+python backend/test_security.py
+```

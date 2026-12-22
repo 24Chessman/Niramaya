@@ -1162,6 +1162,27 @@
     </div>
 
     <script>
+        // Escape text before it goes into innerHTML
+        function escapeHtml(value) {
+            return String(value ?? "").replace(/[&<>"']/g, c =>
+                ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+        }
+
+        const API_URL = "http://127.0.0.1:5000";
+
+        // fetch() that sends the login token and signs out when the server rejects it
+        async function api(path, options = {}) {
+            const token = localStorage.getItem("token");
+            const headers = { ...options.headers };
+            if (token) headers["Authorization"] = `Bearer ${token}`;
+            const response = await fetch(API_URL + path, { ...options, headers });
+            if (response.status === 401) {
+                logout();
+                openLoginModal();
+            }
+            return response;
+        }
+
         // Global Variables
         let isFirstMessage = true;
         let isLoggedIn = false;
@@ -1185,7 +1206,7 @@
             const storedFamilyName = localStorage.getItem("familyName");
 
             // Set isLoggedIn if any critical data is present
-            if (storedEmail && storedAccountId && (storedSelectedMemberId || storedFamilyName)) {
+            if (localStorage.getItem("token") && storedEmail && storedAccountId && (storedSelectedMemberId || storedFamilyName)) {
                 isLoggedIn = true;
             } else {
                 isLoggedIn = false;
@@ -1217,7 +1238,7 @@
             if (isLoggedIn && !storedSelectedMemberId) {
                 const accountId = localStorage.getItem("accountId");
                 if (accountId) {
-                    fetch("http://127.0.0.1:5000/getmembers", {
+                    api("/getmembers", {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ account_id: accountId })
@@ -1299,26 +1320,25 @@
                 let payload = { question: userInput }; // Default payload
                 switch (model) {
                     case "BioGPT":
-                        endpoint = "http://127.0.0.1:5000/askbiogpt";
+                        endpoint = "/askbiogpt";
                         break;
                     case "Gemini":
-                        endpoint = "http://127.0.0.1:5000/askgemini";
+                        endpoint = "/askgemini";
                         break;
                     case "LRv1":
-                        endpoint = "http://127.0.0.1:5000/asklrv1";
+                        endpoint = "/asklrv1";
                         // Adjust payload if backend expects 'symptoms' instead of 'question'
                         payload = { symptoms: userInput }; // Try this if 'question' causes 400
                         break;
                     case "LRv2":
-                        endpoint = "http://127.0.0.1:5000/asklrv2";
+                        endpoint = "/asklrv2";
                         payload = { symptoms: userInput }; // Try this if 'question' causes 400
                         break;
                     default:
                         throw new Error("Invalid model selected.");
                 }
 
-                console.log("Sending request to:", endpoint, "with payload:", payload); // Debug log
-                let response = await fetch(endpoint, {
+                let response = await api(endpoint, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify(payload)
@@ -1329,7 +1349,6 @@
                 }
 
                 let data = await response.json();
-                console.log("API Response:", data); // Debug log
 
                 let botMessage = document.createElement("div");
                 botMessage.classList.add("chat-message", "bot-message");
@@ -1357,7 +1376,7 @@
                         if (line.startsWith("**") && line.endsWith("**") && !line.includes(":")) {
                             // Handle bolded section headers like "**Types of Influenza Viruses:**"
                             let paragraph = document.createElement("p");
-                            let content = line.replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>");
+                            let content = escapeHtml(line).replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>");
                             paragraph.innerHTML = content;
                             responseDiv.appendChild(paragraph);
                             currentList = null; // Reset list since this is a new section
@@ -1368,7 +1387,7 @@
                                 responseDiv.appendChild(currentList);
                             }
                             let listItem = document.createElement("li");
-                            let content = line.replace(/^\*\s*/, "").trim();
+                            let content = escapeHtml(line.replace(/^\*\s*/, "").trim());
                             content = content.replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>");
 
                             if (content.startsWith("-")) {
@@ -1387,7 +1406,7 @@
                             // Handle paragraphs
                             if (currentList) currentList = null;
                             let paragraph = document.createElement("p");
-                            let content = line.replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>");
+                            let content = escapeHtml(line).replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>");
                             paragraph.innerHTML = content;
                             responseDiv.appendChild(paragraph);
                         }
@@ -1397,10 +1416,10 @@
                     let responseDiv = document.createElement("div");
                     responseDiv.className = "gemini-response";
                     let diseasePara = document.createElement("p");
-                    diseasePara.innerHTML = `<strong>Predicted Disease:</strong> ${data.predicted_disease || "No disease predicted."}`;
+                    diseasePara.innerHTML = `<strong>Predicted Disease:</strong> ${escapeHtml(data.predicted_disease || "No disease predicted.")}`;
                     responseDiv.appendChild(diseasePara);
                     let descriptionPara = document.createElement("p");
-                    descriptionPara.innerHTML = `<strong>Description:</strong> ${data.description || "No description available."}`;
+                    descriptionPara.innerHTML = `<strong>Description:</strong> ${escapeHtml(data.description || "No description available.")}`;
                     responseDiv.appendChild(descriptionPara);
 
                     let disclaimerPara = document.createElement("p");
@@ -1413,10 +1432,10 @@
                     let responseDiv = document.createElement("div");
                     responseDiv.className = "gemini-response";
                     let diseasePara = document.createElement("p");
-                    diseasePara.innerHTML = `<strong>Predicted Disease:</strong> ${data.predicted_disease || "No disease predicted."}`;
+                    diseasePara.innerHTML = `<strong>Predicted Disease:</strong> ${escapeHtml(data.predicted_disease || "No disease predicted.")}`;
                     responseDiv.appendChild(diseasePara);
                     let descriptionPara = document.createElement("p");
-                    descriptionPara.innerHTML = `<strong>Description:</strong> ${data.description || "No description available."}`;
+                    descriptionPara.innerHTML = `<strong>Description:</strong> ${escapeHtml(data.description || "No description available.")}`;
                     responseDiv.appendChild(descriptionPara);
                     if (data.precautions && data.precautions.length > 0) {
                         let precautionTitle = document.createElement("p");
@@ -1467,7 +1486,7 @@
                         } else {
                             botResponse = data.answer;
                         }
-                        fetch("http://127.0.0.1:5000/savechat", {
+                        api("/savechat", {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
@@ -1584,16 +1603,17 @@
             const email = document.getElementById("email").value;
             const password = document.getElementById("password").value;
 
-            fetch("http://127.0.0.1:5000/userlogin", {
+            api("/userlogin", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ email: email, password: password })
             })
             .then(response => response.json())
             .then(data => {
-                console.log("Login API Response:", data);
                 if (data.success) {
                     isLoggedIn = true;
+                    localStorage.setItem("token", data.token);
+                    localStorage.setItem("accountId", data.account_id);
                     localStorage.setItem("userEmail", data.email);
                     localStorage.setItem("familyName", data.familyname || "User");
                     updateNavButtons();
@@ -1636,21 +1656,17 @@
             const email = document.getElementById("register-email").value;
             const password = document.getElementById("register-password").value;
 
-            fetch("http://127.0.0.1:5000/register", {
+            api("/register", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ fname: familyname, email: email, password: password })
             })
             .then(response => {
-                console.log("Raw Response:", response);
-                if (!response.ok) {
-                    throw new Error(`HTTP error! Status: ${response.status}`);
-                }
                 return response.json();
             })
             .then(data => {
-                console.log("Register API Response:", data);
                 if (data.success) {
+                    localStorage.setItem("token", data.token);
                     localStorage.setItem("accountId", data.account_id || "");
                     localStorage.setItem("userEmail", email); // Store email
                     localStorage.setItem("familyName", familyname); // Store family name
@@ -1673,7 +1689,6 @@
 
         // Handle Logout
         function logout() {
-            console.log("Before clearing localStorage:", localStorage);
             
             isLoggedIn = false;
             localStorage.removeItem("userEmail");
@@ -1681,6 +1696,7 @@
             localStorage.removeItem("selectedMemberId");
             localStorage.removeItem("selectedMemberName");
             localStorage.removeItem("accountId");
+            localStorage.removeItem("token");
             localStorage.removeItem("loginTimestamp");
             localStorage.removeItem("memberDataTimestamp");
             
@@ -1735,9 +1751,9 @@
                 const memberCard = document.createElement("div");
                 memberCard.classList.add("member-card");
                 memberCard.innerHTML = `
-                    <div class="member-name">${member.name}</div>
+                    <div class="member-name">${escapeHtml(member.name)}</div>
                     <div class="member-actions">
-                        <i class="fas fa-trash" title="Delete" onclick="confirmDeleteMember('${member.member_id}')"></i>
+                        <i class="fas fa-trash" title="Delete" onclick="confirmDeleteMember('${Number(member.member_id)}')"></i>
                     </div>
                 `;
                 // Check if this member is currently selected
@@ -1766,7 +1782,7 @@
             }
 
             try {
-                const response = await fetch("http://127.0.0.1:5000/removeuser", {
+                const response = await api("/removeuser", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
@@ -1780,7 +1796,7 @@
 
                 if (data.success) {
                     // Fetch updated member list
-                    fetch("http://127.0.0.1:5000/getmembers", {
+                    api("/getmembers", {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ account_id: accountId })
@@ -1884,7 +1900,7 @@
                 return;
             }
 
-            fetch("http://127.0.0.1:5000/getuser", {
+            api("/getuser", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ member_id: memberId, account_id: accountId })
@@ -1923,7 +1939,7 @@
                 return;
             }
 
-            fetch("http://127.0.0.1:5000/getmembers", {
+            api("/getmembers", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ account_id: accountId })
@@ -1969,7 +1985,7 @@
             }
 
             try {
-                const response = await fetch("http://127.0.0.1:5000/addmember", {
+                const response = await api("/addmember", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
@@ -1996,7 +2012,7 @@
                     updateNavButtons();
 
                     // Fetch updated member list and open the member selection modal
-                    fetch("http://127.0.0.1:5000/getmembers", {
+                    api("/getmembers", {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ account_id: accountId })
@@ -2070,7 +2086,7 @@
             const chatContainer = document.getElementById("chat-container");
 
             if (accountId && memberId && isLoggedIn) {
-                fetch("http://127.0.0.1:5000/getchat", {
+                api("/getchat", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ account_id: accountId, member_id: memberId })
@@ -2086,11 +2102,11 @@
                                 const card = document.createElement("div");
                                 card.classList.add("history-card");
                                 card.innerHTML = `
-                                    <h3 class="history-title">${item.question}</h3>
+                                    <h3 class="history-title">${escapeHtml(item.question)}</h3>
                                     <p class="history-timestamp">${new Date(item.timestamp).toLocaleString()}</p>
-                                    <p><strong>Model:</strong> ${item.model}</p>
+                                    <p><strong>Model:</strong> ${escapeHtml(item.model)}</p>
                                     <div class="history-actions">
-                                        <i class="fas fa-trash" title="Delete" onclick="deleteHistory(event, ${item.history_id})"></i>
+                                        <i class="fas fa-trash" title="Delete" onclick="deleteHistory(event, ${Number(item.history_id)})"></i>
                                     </div>
                                 `;
                                 card.onclick = (e) => {
@@ -2169,7 +2185,7 @@
                     if (line.startsWith("**") && line.endsWith("**") && !line.includes(":")) {
                         // Handle bolded section headers like "**Types of Influenza Viruses:**"
                         let paragraph = document.createElement("p");
-                        let content = line.replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>");
+                        let content = escapeHtml(line).replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>");
                         paragraph.innerHTML = content;
                         responseDiv.appendChild(paragraph);
                         currentList = null; // Reset list since this is a new section
@@ -2180,7 +2196,7 @@
                             responseDiv.appendChild(currentList);
                         }
                         let listItem = document.createElement("li");
-                        let content = line.replace(/^\*\s*/, "").trim();
+                        let content = escapeHtml(line.replace(/^\*\s*/, "").trim());
                         content = content.replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>");
 
                         if (content.startsWith("-")) {
@@ -2199,7 +2215,7 @@
                         // Handle paragraphs
                         if (currentList) currentList = null;
                         let paragraph = document.createElement("p");
-                        let content = line.replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>");
+                        let content = escapeHtml(line).replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>");
                         paragraph.innerHTML = content;
                         responseDiv.appendChild(paragraph);
                     }
@@ -2209,10 +2225,10 @@
                 let responseDiv = document.createElement("div");
                 responseDiv.className = "gemini-response";
                 let diseasePara = document.createElement("p");
-                diseasePara.innerHTML = `<strong>Predicted Disease:</strong> ${data.predicted_disease || "No disease predicted."}`;
+                diseasePara.innerHTML = `<strong>Predicted Disease:</strong> ${escapeHtml(data.predicted_disease || "No disease predicted.")}`;
                 responseDiv.appendChild(diseasePara);
                 let descriptionPara = document.createElement("p");
-                descriptionPara.innerHTML = `<strong>Description:</strong> ${data.Description || "No description available."}`;
+                descriptionPara.innerHTML = `<strong>Description:</strong> ${escapeHtml(data.Description || "No description available.")}`;
                 responseDiv.appendChild(descriptionPara);
                 let disclaimerPara = document.createElement("p");
                 disclaimerPara.style.fontStyle = "italic";
@@ -2224,10 +2240,10 @@
                 let responseDiv = document.createElement("div");
                 responseDiv.className = "gemini-response";
                 let diseasePara = document.createElement("p");
-                diseasePara.innerHTML = `<strong>Predicted Disease:</strong> ${data.predicted_disease || "No disease predicted."}`;
+                diseasePara.innerHTML = `<strong>Predicted Disease:</strong> ${escapeHtml(data.predicted_disease || "No disease predicted.")}`;
                 responseDiv.appendChild(diseasePara);
                 let descriptionPara = document.createElement("p");
-                descriptionPara.innerHTML = `<strong>Description:</strong> ${data.description || "No description available."}`;
+                descriptionPara.innerHTML = `<strong>Description:</strong> ${escapeHtml(data.description || "No description available.")}`;
                 responseDiv.appendChild(descriptionPara);
                 if (data.precautions && data.precautions.length > 0) {
                     let precautionTitle = document.createElement("p");
@@ -2261,7 +2277,7 @@
             const memberId = localStorage.getItem("selectedMemberId");
 
             if (accountId && memberId && isLoggedIn) {
-                    fetch("http://127.0.0.1:5000/deletechat", {
+                    api("/deletechat", {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ account_id: accountId, member_id: memberId, history_id: historyId })
@@ -2299,7 +2315,7 @@
             }
 
             // Populate the form with current profile data
-            fetch("http://127.0.0.1:5000/getuser", {
+            api("/getuser", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ member_id: memberId, account_id: accountId })
@@ -2353,7 +2369,7 @@
             }
 
             try {
-                const response = await fetch("http://127.0.0.1:5000/updatemember", {
+                const response = await api("/updatemember", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
@@ -2412,18 +2428,15 @@
             }
 
             try {
-                console.log("Sending OTP request for:", emailInput.value);
-                const response = await fetch("http://127.0.0.1:5000/forgotpassword", {
+                const response = await api("/forgotpassword", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ email: emailInput.value.trim() })
                 });
                 const data = await response.json();
-                console.log("API response:", data);
                 if (data.success) {
-                    alert("OTP sent to your email!");
-                    sessionStorage.setItem("storedOtp", data.otp);
-                    sessionStorage.setItem("storedAccountId", data.account_id);
+                    alert(data.message);
+                    sessionStorage.setItem("resetEmail", emailInput.value.trim());
                     closeSendOtpModal();
                     openResetPasswordModal();
                 } else {
@@ -2476,28 +2489,20 @@
                 return;
             }
 
-            const storedOtp = sessionStorage.getItem("storedOtp");
-            if (otp !== storedOtp) {
-                alert("Incorrect OTP. Please try again.");
-                otpInput.focus();
-                return;
-            }
-
             try {
-                const response = await fetch("http://127.0.0.1:5000/resetpassword", {
+                const response = await api("/resetpassword", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
-                        account_id: sessionStorage.getItem("storedAccountId"),
+                        email: sessionStorage.getItem("resetEmail"),
+                        otp: otp,
                         new_password: newPassword
                     })
                 });
                 const data = await response.json();
-                console.log("Reset password response:", data);
                 if (data.success) {
                     alert("Password reset successfully!");
-                    sessionStorage.removeItem("storedOtp");
-                    sessionStorage.removeItem("storedAccountId");
+                    sessionStorage.removeItem("resetEmail");
                     closeResetPasswordModal();
                     openLoginModal();
                 } else {

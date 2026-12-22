@@ -1,67 +1,54 @@
-from flask import Blueprint, request, jsonify
-from flask_cors import CORS
-import psycopg2
+import logging
+
 import bcrypt
+from flask import Blueprint, jsonify
+
+from security import connect_db, json_body, make_token, rate_limit
 
 # Create a Blueprint for user login routes
 login_bp = Blueprint('login', __name__)
-CORS(login_bp)
 
-db_config = {
-    "dbname": "projectH",
-    "user": "postgres",
-    "password": "postgres",
-    "host": "localhost",
-    "port": "5432"
-}
+# Checked when the email is unknown, so response time does not reveal which emails exist
+DUMMY_HASH = bcrypt.hashpw(b"unused", bcrypt.gensalt()).decode('utf-8')
 
-def connect_db():
-    return psycopg2.connect(**db_config)
 
 @login_bp.route('/userlogin', methods=['POST'])
+@rate_limit(10, 300)
 def user_login():
+    conn = None
     try:
-        data = request.json
+        data = json_body()
         email = data.get('email')
         password = data.get('password')
 
-        if not email or not password:
+        if not isinstance(email, str) or not isinstance(password, str) or not email or not password:
             return jsonify({"success": False, "message": "Email and password are required"}), 400
 
         conn = connect_db()
         cursor = conn.cursor()
-        
+
         # First, get account details
         cursor.execute("""
-            SELECT account_id, password_hash, family_name 
-            FROM account_tbl 
+            SELECT account_id, password_hash, family_name
+            FROM account_tbl
             WHERE email = %s
         """, (email,))
         account_row = cursor.fetchone()
-        
-        if not account_row:
-            cursor.close()
-            conn.close()
-            return jsonify({"success": False, "message": "User not found"}), 400
 
-        account_id, stored_password, familyname = account_row
-        
+        account_id, stored_password, familyname = account_row or (None, DUMMY_HASH, None)
+
         # Verify password
-        if not bcrypt.checkpw(password.encode('utf-8'), stored_password.encode('utf-8')):
-            cursor.close()
-            conn.close()
-            return jsonify({"success": False, "message": "Incorrect password"}), 400
+        matches = bcrypt.checkpw(password.encode('utf-8'), stored_password.encode('utf-8'))
+        if not account_row or not matches:
+            return jsonify({"success": False, "message": "Incorrect email or password"}), 400
 
         # Fetch members associated with this account
         cursor.execute("""
-            SELECT member_id, name 
-            FROM member_tbl 
+            SELECT member_id, name
+            FROM member_tbl
             WHERE account_id = %s
         """, (account_id,))
         members = cursor.fetchall()
-        
-        cursor.close()
-        conn.close()
 
         # Prepare member data for response
         members_list = [
@@ -75,8 +62,14 @@ def user_login():
             "message": "Login successful",
             "email": email,
             "familyname": familyname,
+            "account_id": account_id,
+            "token": make_token(account_id, stored_password),
             "members": members_list
         }), 200
 
-    except Exception as e:
-        return jsonify({"success": False, "message": str(e)}), 500
+    except Exception:
+        logging.exception("login failed")
+        return jsonify({"success": False, "message": "Server error"}), 500
+    finally:
+        if conn:
+            conn.close()

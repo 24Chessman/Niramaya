@@ -1,53 +1,46 @@
-from flask import Blueprint, request, jsonify
-from flask_cors import CORS
-import psycopg2
+import logging
+
 import bcrypt
+import psycopg2
+from flask import Blueprint, jsonify
+
+from security import connect_db, json_body, make_token, rate_limit
 
 # Create a Blueprint for register routes
 register_bp = Blueprint('register', __name__)
-CORS(register_bp)
 
-db_config = {
-    "dbname": "projectH",
-    "user": "postgres",
-    "password": "postgres",
-    "host": "localhost",
-    "port": "5432",
-}
-
-def connect_db():
-    return psycopg2.connect(**db_config)
 
 @register_bp.route('/register', methods=['POST'])
+@rate_limit(10, 3600)
 def register_user():
     conn = None
-    cursor = None
     try:
-        data = request.json
+        data = json_body()
         fname = data.get('fname')
         email = data.get('email')
         password = data.get('password')
 
-        if not email or not fname or not password:
+        if not all(isinstance(v, str) and v for v in (fname, email, password)):
             return jsonify({"success": False, "message": "Email, family name and password are required"}), 400
 
-        hashed_psw = bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt())
+        hashed_psw = bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
         conn = connect_db()
         cursor = conn.cursor()
         cursor.execute(
             "INSERT INTO account_tbl (email, password_hash, family_name) VALUES (%s, %s, %s) RETURNING account_id",
-            (email, hashed_psw.decode('utf-8'), fname)
+            (email, hashed_psw, fname)
         )
         account_id = cursor.fetchone()[0]
         conn.commit()
-        return jsonify({"success": True, "account_id": account_id, "message": "Registration successful"}), 200
+        return jsonify({"success": True, "account_id": account_id,
+                        "token": make_token(account_id, hashed_psw),
+                        "message": "Registration successful"}), 200
 
     except psycopg2.IntegrityError:
         return jsonify({"success": False, "message": "Email already exists"}), 400
-    except Exception as e:
-        return jsonify({"success": False, "message": str(e)}), 500
+    except Exception:
+        logging.exception("register failed")
+        return jsonify({"success": False, "message": "Server error"}), 500
     finally:
-        if cursor:
-            cursor.close()
         if conn:
             conn.close()

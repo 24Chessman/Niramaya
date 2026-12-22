@@ -7,6 +7,12 @@ function shuffleArray(array) {
     return array;
 }
 
+// Escape third-party text before it goes into innerHTML
+function escapeText(value) {
+    return String(value).replace(/[&<>"']/g, c =>
+        ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
 // Fetch Research Papers
 async function fetchResearchPapers() {
     const container = document.getElementById("research-papers");
@@ -48,15 +54,15 @@ async function fetchResearchPapers() {
         container.innerHTML = "";
 
         selectedPapers.forEach((paper, index) => {
-            const title = paper.title || "Untitled";
-            const authors = paper.authorString || "Unknown Authors";
+            const title = escapeText(paper.title || "Untitled");
+            const authors = escapeText(paper.authorString || "Unknown Authors");
             const pmcId = paper.pmcid || paper.id;
             const imageUrl = shuffledImages[index] || fallbackImages[index % fallbackImages.length];
 
             const paperElement = document.createElement("div");
             paperElement.classList.add("paper-card");
             paperElement.innerHTML = `
-                <a href="https://europepmc.org/article/MED/${paper.id}" target="_blank" class="paper-link">
+                <a href="https://europepmc.org/article/MED/${encodeURIComponent(paper.id)}" target="_blank" class="paper-link">
                     <div class="paper-image-wrapper">
                         <img src="${imageUrl}" alt="${title}" class="paper-image" 
                              onload="console.log('Image loaded:', '${imageUrl}')"
